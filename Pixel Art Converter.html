@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pixel Art Converter</title>
+<meta name="claude:search" content="Turns a picture from your device into a block-by-block pixel art code for Minecraft Bedrock. Pick an image, choose width and block colors (concrete, wool, terracotta), see a preview, and copy the code. Similar to a pixel art or map art generator.">
+<style>
+:root{--bg:#f6f5f2;--fg:#1c1c1a;--mut:#6b6a66;--card:#fff;--line:#dcdad4;--acc:#2f6fed;--accfg:#fff;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161615;--fg:#ecebe6;--mut:#a09f98;--card:#222221;--line:#3a3a37;--acc:#6b9bff;--accfg:#10131a}}
+:root[data-theme="dark"]{--bg:#161615;--fg:#ecebe6;--mut:#a09f98;--card:#222221;--line:#3a3a37;--acc:#6b9bff;--accfg:#10131a}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:1.3rem;margin:.2em 0 .1em}
+p{margin:.3em 0 1em;color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+label{display:block;margin:.6em 0 .2em;font-weight:600}
+input[type=range]{width:100%}
+.row{display:flex;gap:14px;flex-wrap:wrap}
+.row label{display:flex;gap:6px;align-items:center;font-weight:400;margin:.3em 0}
+button,input[type=file]{font:inherit}
+button{background:var(--acc);color:var(--accfg);border:0;border-radius:10px;padding:10px 16px;font-weight:600}
+textarea{width:100%;min-height:110px;font:12px/1.3 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px}
+.scroll{overflow-x:auto}
+canvas{image-rendering:pixelated;max-width:none;border:1px solid var(--line);display:block}
+pre{margin:0;font-size:13px;white-space:pre-wrap}
+#msg{color:var(--mut);margin-left:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>Pixel Art Converter</h1>
+<p>Pick a picture, then copy the code into ProtoHax: Schematic Builder → Schematic Data. The image stays on your device.</p>
+
+<div class="card">
+<input id="file" type="file" accept="image/*">
+<label for="w">Width: <span id="wv">32</span> blocks</label>
+<input id="w" type="range" min="8" max="96" value="32">
+<label>Blocks</label>
+<div class="row">
+<label><input type="checkbox" id="concrete" checked> Concrete</label>
+<label><input type="checkbox" id="wool"> Wool</label>
+<label><input type="checkbox" id="terracotta"> Terracotta</label>
+<label><input type="checkbox" id="dither" checked> Dithering</label>
+</div>
+</div>
+
+<div class="card scroll"><canvas id="prev" width="1" height="1"></canvas><p id="size">No image yet.</p></div>
+
+<div class="card">
+<label for="out">Code</label>
+<textarea id="out" readonly placeholder="The code appears here."></textarea>
+<p style="margin-top:10px"><button id="copy">Copy code</button><span id="msg"></span></p>
+<label>Materials</label>
+<pre id="mats">-</pre>
+</div>
+</main>
+
+<script>
+(function () {
+  var NAMES = "white,orange,magenta,light_blue,yellow,lime,pink,gray,light_gray,cyan,purple,blue,brown,green,red,black".split(",");
+  var RGB = {
+    concrete: [[207,213,214],[224,97,0],[169,48,159],[35,137,198],[240,175,21],[94,168,24],[213,101,142],[54,57,61],[125,125,115],[21,119,136],[100,32,156],[45,47,143],[96,60,32],[73,91,36],[142,33,33],[8,10,15]],
+    wool: [[233,236,236],[240,118,19],[189,68,179],[58,175,217],[248,197,39],[112,185,25],[237,141,172],[62,68,71],[142,142,134],[21,137,145],[121,42,172],[53,57,157],[114,71,40],[84,109,27],[160,39,34],[20,21,25]],
+    terracotta: [[209,178,161],[161,83,37],[149,88,108],[113,108,137],[186,133,35],[103,117,53],[161,78,78],[57,41,35],[135,107,98],[86,91,91],[118,70,86],[74,59,91],[77,51,35],[76,83,42],[143,61,46],[37,22,16]]
+  };
+  var $ = function (id) { return document.getElementById(id); };
+  var img = null;
+
+  function palette() {
+    var list = [];
+    ["concrete", "wool", "terracotta"].forEach(function (kind) {
+      if (!$(kind).checked) return;
+      RGB[kind].forEach(function (c, i) { list.push({ id: NAMES[i] + "_" + kind, c: c }); });
+    });
+    return list;
+  }
+
+  function nearest(pal, r, g, b) {
+    var best = 0, bd = Infinity;
+    for (var i = 0; i < pal.length; i++) {
+      var c = pal[i].c, rm = (r + c[0]) / 2, dr = r - c[0], dg = g - c[1], db = b - c[2];
+      var d = (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
+
+  function convert() {
+    if (!img) return;
+    var pal = palette();
+    if (!pal.length) { $("size").textContent = "Pick at least one block type."; return; }
+    var W = +$("w").value, H = Math.max(1, Math.min(96, Math.round(W * img.height / img.width)));
+    var cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    var cx = cv.getContext("2d"); cx.imageSmoothingQuality = "high"; cx.drawImage(img, 0, 0, W, H);
+    var px = cx.getImageData(0, 0, W, H).data, f = new Float32Array(W * H * 3), cells = new Array(W * H);
+    for (var i = 0; i < W * H; i++) { f[i*3] = px[i*4]; f[i*3+1] = px[i*4+1]; f[i*3+2] = px[i*4+2]; }
+    var dither = $("dither").checked;
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+      var k = y * W + x;
+      if (px[k*4+3] < 128) { cells[k] = -1; continue; }
+      var r = Math.max(0, Math.min(255, f[k*3])), g = Math.max(0, Math.min(255, f[k*3+1])), b = Math.max(0, Math.min(255, f[k*3+2]));
+      var n = nearest(pal, r, g, b); cells[k] = n;
+      if (!dither) continue;
+      var e = [r - pal[n].c[0], g - pal[n].c[1], b - pal[n].c[2]];
+      [[1,0,7/16],[-1,1,3/16],[0,1,5/16],[1,1,1/16]].forEach(function (t) {
+        var nx = x + t[0], ny = y + t[1];
+        if (nx < 0 || nx >= W || ny >= H) return;
+        var q = (ny * W + nx) * 3; f[q] += e[0] * t[2]; f[q+1] += e[1] * t[2]; f[q+2] += e[2] * t[2];
+      });
+    }
+    // compact the palette to what is used
+    var map = {}, used = [], counts = [];
+    cells = cells.map(function (v) {
+      if (v < 0) return -1;
+      if (!(v in map)) { map[v] = used.length; used.push(pal[v]); counts.push(0); }
+      counts[map[v]]++; return map[v];
+    });
+    var runs = [], j = 0;
+    while (j < cells.length) {
+      var e2 = j; while (e2 < cells.length && cells[e2] === cells[j]) e2++;
+      runs.push((cells[j] < 0 ? "_" : cells[j]) + "." + (e2 - j)); j = e2;
+    }
+    $("out").value = "PHA1|" + W + "|" + H + "|" + used.map(function (u) { return u.id; }).join(",") + "|" + runs.join(",");
+    $("size").textContent = W + " × " + H + " blocks (" + cells.filter(function (v) { return v >= 0; }).length + " to place)";
+    $("mats").textContent = used.map(function (u, i) { return u.id + " × " + counts[i]; }).join("\n");
+    var s = Math.max(2, Math.floor(300 / W)), pv = $("prev");
+    pv.width = W * s; pv.height = H * s;
+    var pc = pv.getContext("2d");
+    cells.forEach(function (v, i) {
+      if (v < 0) return;
+      var c = used[v].c; pc.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+      pc.fillRect((i % W) * s, Math.floor(i / W) * s, s, s);
+    });
+  }
+
+  $("file").addEventListener("change", function (ev) {
+    var fl = ev.target.files && ev.target.files[0]; if (!fl) return;
+    var rd = new FileReader();
+    rd.onload = function () {
+      var im = new Image();
+      im.onload = function () { img = im; convert(); };
+      im.onerror = function () { $("size").textContent = "That file could not be read as an image."; };
+      im.src = rd.result;
+    };
+    rd.readAsDataURL(fl);
+  });
+  $("w").addEventListener("input", function () { $("wv").textContent = $("w").value; convert(); });
+  ["concrete", "wool", "terracotta", "dither"].forEach(function (id) { $(id).addEventListener("change", convert); });
+
+  $("copy").addEventListener("click", function () {
+    var t = $("out").value; if (!t) return;
+    var done = function (ok) { $("msg").textContent = ok ? "Copied." : "Press and hold the box, then Copy."; };
+    var fallback = function () {
+      $("out").focus(); $("out").select();
+      try { done(document.execCommand("copy")); } catch (e) { done(false); }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function () { done(true); }, fallback);
+    else fallback();
+  });
+})();
+</script>
+</body>
+</html>
